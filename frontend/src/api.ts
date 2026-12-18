@@ -15,6 +15,8 @@ export interface CommitSummary {
   author: string;
   date: string;
   subject: string;
+  /** Set when the commit is only on that branch, not on main. */
+  branch?: string | null;
 }
 
 export interface CommitDetail extends CommitSummary {
@@ -65,5 +67,6 @@ export const api = {
   questions: (id: number, commit?: string) => request<Question[]>(`/api/repos/${id}/questions${commit ? `?commit=${commit}` : ""}`),
   ask: (id: number, question: string, commit?: string) => request<Question>(`/api/repos/${id}/questions`, post({ question, commit })),
   question: (id: number) => request<Question>(`/api/questions/${id}`),
+  stopQuestion: (id: number) => request<Question>(`/api/questions/${id}/stop`, post()),
   removeQuestion: (id: number) => request<void>(`/api/questions/${id}`, { method: "DELETE" }),
 };

@@ -174,6 +174,65 @@ def test_a_commit_has_its_own_conversation_that_remembers_what_was_said(repo_id,
     assert client.post(url, json={"question": "And this one?", "commit": "abcdef1"}).status_code == 404
 
 
+def test_a_running_question_can_be_stopped(repo_id, monkeypatch):
+    import asyncio
+
+    async def slow_ask(rid, prompt, on_step):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(agent, "_ask", slow_ask)
+    asked = client.post(f"/api/repos/{repo_id}/questions", json={"question": "Take your time"}).json()
+    for _ in range(100):
+        if asked["id"] in agent._running:
+            break
+        time.sleep(0.05)
+    assert client.post(f"/api/questions/{asked['id']}/stop").status_code == 200
+    for _ in range(100):
+        got = client.get(f"/api/questions/{asked['id']}").json()
+        if got["status"] != "working":
+            break
+        time.sleep(0.05)
+    assert got["status"] == "failed" and got["answer"].startswith("You stopped")
+
+
+def test_commits_on_other_branches_are_stored_and_marked_until_merged(source, repo_id):
+    git(source, "checkout", "-q", "-b", "experiment")
+    (source / "cache.py").write_text("TTL = 1\n", encoding="utf-8")
+    git(source, "commit", "-q", "-am", "Try a one second TTL", date="2026-06-01T10:00:00")
+    git(source, "checkout", "-q", "main")
+    ingest.sync(repo_id)
+    hit = db.search_commits(repo_id, "one second")[0]
+    assert hit["branch"] == "experiment"
+    assert "only on branch experiment" in tools.search_commits(repo_id, "one second")
+    assert "not on the main branch" in tools.show_commit(repo_id, hit["sha"])
+    assert client.get(f"/api/repos/{repo_id}/commits", params={"q": "one second"}).json()[0]["branch"] == "experiment"
+    assert db.search_commits(repo_id, "billing")[0]["branch"] is None
+
+    git(source, "merge", "-q", "experiment")
+    ingest.sync(repo_id)
+    assert db.search_commits(repo_id, "one second")[0]["branch"] is None
+    assert db.one("SELECT COUNT(*) AS n FROM commits_fts")["n"] == db.one("SELECT COUNT(*) AS n FROM commits")["n"]
+
+
+def test_issues_and_comments_are_stored_and_readable(repo_id):
+    ingest.store_discussions(
+        repo_id,
+        issues=[{"number": 9, "title": "Prices lag after an update", "body": "Seen by three customers.",
+                 "user": {"login": "bea"}, "state": "closed", "created_at": "2026-01-20T09:00:00Z", "html_url": "https://example.com/9"}],
+        comments=[{"id": 1, "issue_url": "https://api.example.com/repos/a/b/issues/9", "user": {"login": "ada"},
+                   "body": "The cache holds them for a minute.", "created_at": "2026-01-21T09:00:00Z"}],
+        review_comments=[{"id": 1, "pull_request_url": "https://api.example.com/repos/a/b/pulls/7", "user": {"login": "bea"},
+                          "body": "Could this be configurable?", "created_at": "2026-02-01T09:00:00Z", "path": "cache.py"}],
+    )
+    found = tools.search_discussions(repo_id, "customers configurable")
+    assert "Issue #9 by bea" in found and "Comment on #7 on cache.py by bea" in found
+    issue = tools.show_discussion(repo_id, 9)
+    assert issue.startswith("Issue #9 by bea (closed): Prices lag") and "The cache holds them" in issue
+    pull = tools.show_discussion(repo_id, "7")
+    assert pull.startswith("Pull request #7") and "Could this be configurable?" in pull
+    assert "No pull request or issue #99" in tools.show_discussion(repo_id, 99)
+
+
 def test_api_rejects_bad_sources_and_duplicates(source, repo_id):
     for bad in ["ext::sh -c id", "ssh://host/repo", "file:///etc", "http://insecure/x", "/definitely/not/a/repo"]:
         assert client.post("/api/repos", json={"source": bad}).status_code == 400, bad

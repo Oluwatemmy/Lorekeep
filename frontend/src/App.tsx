@@ -1,57 +1,39 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ArrowUp, Check, ChevronsUpDown, Compass, ExternalLink, FileCode, Filter, FolderGit2, GitBranch, GitCommitHorizontal,
+  History, Layers, LoaderCircle, MessageSquare, Moon, Plus, RefreshCw, Repeat, Search, Square, Sun, Trash2, TriangleAlert, X,
+} from "lucide-react";
 import { api, type CommitDetail, type CommitSummary, type Question, type Repo } from "./api";
+import { blocksOf, count, day, dayShort, gap, month, readRoute, toDate, type Tab } from "./format";
 
-type Tab = "ask" | "history";
 type Citation = Question["citations"][number];
 type OpenCommit = (sha: string, chat?: boolean) => void;
+type Hot = { hot: string | null; setHot: (sha: string | null) => void };
 
 const HISTORY_LIMIT = 200;
+const SPRING = { type: "spring", stiffness: 420, damping: 34 } as const;
+const EASE = [0.16, 1, 0.3, 1] as const;
+const SUGGESTIONS = [
+  { icon: Compass, text: "What were the biggest design decisions, and why were they made?" },
+  { icon: Layers, text: "What changed in the last few releases?" },
+  { icon: Repeat, text: "Which parts of the code have been rewritten the most, and why?" },
+];
 const COMMIT_SUGGESTIONS = [
   "What does this commit do, and why was it made?",
   "Review this commit. What is risky or could be done better?",
   "How else could this have been built, and what would that cost?",
 ];
-const SUGGESTIONS = [
-  "What were the biggest design decisions, and why were they made?",
-  "What changed in the last few releases?",
-  "Which parts of the code have been rewritten the most, and why?",
-];
 
-function toDate(value: string): Date {
-  return new Date(value.includes("T") ? value : value.replace(" ", "T") + "Z");
+function Mark() {
+  return (
+    <svg className="mark" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M7 2v20M7 13c7 0 10-2 10-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="7" cy="13" r="3" fill="var(--accent)" />
+      <circle cx="17" cy="6" r="2.5" fill="currentColor" />
+    </svg>
+  );
 }
-
-function day(value: string | null): string {
-  return value ? toDate(value).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
-}
-
-function count(n: number, noun: string): string {
-  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-/** How long after `earlier` the `later` commit was made, in words: "3 weeks later". */
-function gap(earlier: string, later: string): string {
-  const days = Math.round((toDate(later).getTime() - toDate(earlier).getTime()) / 86_400_000);
-  if (days < 1) return "the same day";
-  if (days < 14) return `${count(days, "day")} later`;
-  if (days < 60) return `${count(Math.round(days / 7), "week")} later`;
-  if (days < 730) return `${count(Math.round(days / 30.4), "month")} later`;
-  return `${count(Math.round(days / 365), "year")} later`;
-}
-
-/** The address bar remembers the open repository and tab: #/2/history */
-function readRoute(): { repoId: number | null; tab: Tab } {
-  const match = /^#\/(\d+)(?:\/(ask|history))?/.exec(window.location.hash);
-  return { repoId: match ? Number(match[1]) : null, tab: match?.[2] === "history" ? "history" : "ask" };
-}
-
-const Mark = () => (
-  <svg className="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-    <path d="M7 2v20M7 13c7 0 10-2 10-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    <circle cx="7" cy="13" r="3.25" fill="var(--surface)" stroke="currentColor" strokeWidth="2" />
-    <circle cx="17" cy="6" r="2.5" fill="currentColor" />
-  </svg>
-);
 
 function Dialog({ className, label, onClose, children }: { className: string; label: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -66,24 +48,30 @@ function Dialog({ className, label, onClose, children }: { className: string; la
   );
 }
 
-function Skeleton({ rows }: { rows: number }) {
-  return (
-    <div className="skeleton" aria-label="Loading" role="status">
-      {Array.from({ length: rows }, (_, i) => <span key={i} style={{ width: `${88 - ((i * 23) % 40)}%` }} />)}
-    </div>
-  );
+function Notice({ children }: { children: ReactNode }) {
+  return <p className="notice" role="alert"><TriangleAlert size={16} aria-hidden="true" /><span>{children}</span></p>;
+}
+
+function Busy({ children }: { children: ReactNode }) {
+  return <p className="busy" role="status"><LoaderCircle className="spin" size={16} aria-hidden="true" />{children}</p>;
+}
+
+/** A round badge with the author's initials, tinted by their name so the same person is always the same colour. */
+function Avatar({ name }: { name: string }) {
+  const hue = [...name].reduce((sum, ch) => sum + ch.charCodeAt(0) * 7, 0) % 360;
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  return <span className="avatar" style={{ "--hue": hue } as CSSProperties} aria-hidden="true">{initials || "?"}</span>;
 }
 
 export default function App() {
   const [repos, setRepos] = useState<Repo[] | null>(null);
-  const [route, setRoute] = useState(readRoute);
+  const [route, setRoute] = useState(() => readRoute());
   const [offline, setOffline] = useState(false);
   const [health, setHealth] = useState<{ ai_available: boolean; git: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [open, setOpen] = useState<{ sha: string; chat: boolean } | null>(null);
   const openCommit = useCallback<OpenCommit>((sha, chat = false) => setOpen({ sha, chat }), []);
-  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme ?? "");
+  const [light, setLight] = useState(() => document.documentElement.dataset.theme === "light");
 
   const loadRepos = useCallback(async () => {
     try {
@@ -113,87 +101,118 @@ export default function App() {
   const repo = repos?.find((r) => r.id === route.repoId) ?? repos?.[0] ?? null;
   const go = (repoId: number, tab: Tab = "ask") => {
     window.location.hash = `#/${repoId}/${tab}`;
-    setMenuOpen(false);
   };
 
   function switchTheme() {
-    const dark = theme ? theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const next = dark ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem("lorekeep-theme", next);
-    setTheme(next);
+    const theme = light ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("lorekeep-theme", theme);
+    setLight(!light);
   }
 
-  const nav = (
-    <>
-      <div className="brand"><Mark /><span>Lorekeep</span></div>
-      <nav aria-label="Repositories">
-        <h2 className="group">Repositories</h2>
-        {repos?.length === 0 && <p className="nav-empty">None added yet.</p>}
-        <ul>
-          {repos?.map((r) => (
-            <li key={r.id}>
-              <button className="nav-row" aria-current={r.id === repo?.id ? "page" : undefined} onClick={() => go(r.id, route.tab)}>
-                <span className="nav-name">{r.name}</span>
-                <span className="nav-sub">
-                  {r.status === "syncing" ? "Reading history" : r.status === "failed" ? "Could not be read" : count(r.commit_count, "commit")}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <button className="btn add-repo" onClick={() => { setMenuOpen(false); setAdding(true); }}>Add repository</button>
-      </nav>
-      <div className="nav-foot">
-        {health && !health.git && <p className="notice">Git was not found on this computer. Install Git, then restart Lorekeep.</p>}
-        {health && !health.ai_available && <p className="notice">The Claude Agent SDK is not installed, so questions cannot be answered yet. Browsing history still works.</p>}
-        <p>History and answers are stored on this computer.</p>
-        <button className="btn text" onClick={switchTheme}>Switch light and dark</button>
-      </div>
-    </>
-  );
-
   return (
-    <div className="shell">
-      <aside className="sidebar">{nav}</aside>
-      <header className="topbar">
-        <div className="brand"><Mark /><span>Lorekeep</span></div>
-        <button className="btn" onClick={() => setMenuOpen(true)}>Repositories</button>
+    <div className="app">
+      <div className="aurora" aria-hidden="true"><i /><i /><i /></div>
+
+      <header className="nav glass">
+        <a className="brand" href={repo ? `#/${repo.id}/ask` : "#"}><Mark />Lorekeep</a>
+        {repo && <RepoSwitcher repos={repos!} repo={repo} onPick={(id) => go(id, route.tab)} onAdd={() => setAdding(true)} />}
+        {repo?.status === "ready" && (
+          <nav className="seg" aria-label="Views">
+            {(["ask", "history"] as const).map((tab) => (
+              <button key={tab} aria-current={route.tab === tab ? "page" : undefined} onClick={() => go(repo.id, tab)}>
+                {route.tab === tab && <motion.span className="seg-pill" layoutId="seg" transition={SPRING} />}
+                {tab === "ask" ? <MessageSquare size={15} aria-hidden="true" /> : <History size={15} aria-hidden="true" />}
+                <span>{tab === "ask" ? "Ask" : "History"}</span>
+              </button>
+            ))}
+          </nav>
+        )}
+        <div className="nav-end">
+          <button className="icon-btn" onClick={switchTheme} aria-label={light ? "Switch to dark" : "Switch to light"} title={light ? "Switch to dark" : "Switch to light"}>
+            {light ? <Moon size={17} /> : <Sun size={17} />}
+          </button>
+          <button className="btn primary" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" />Add<span className="wide">repository</span></button>
+        </div>
       </header>
 
-      <main className="sheet">
-        <div className="content">
-          {offline && (
-            <p className="block-error" role="alert">
-              The Lorekeep server cannot be reached. Start it with <code>uvicorn app.main:app --port 8001</code>; this page reconnects by itself.
-            </p>
-          )}
-          {repos === null && !offline && <Skeleton rows={6} />}
-          {repos?.length === 0 && (
-            <section className="first-run">
-              <h1>Add a repository</h1>
-              <p className="lede">Lorekeep reads its history once, then answers questions about why the code is the way it is, with every claim tied to a commit you can open.</p>
-              <AddForm onAdded={(r) => { loadRepos(); go(r.id); }} />
-            </section>
-          )}
-          {repo && <RepoView key={repo.id} repo={repo} tab={route.tab} setTab={(tab) => go(repo.id, tab)} onOpenCommit={openCommit} onChanged={loadRepos} />}
-        </div>
+      <main>
+        {offline && <Notice>The Lorekeep server cannot be reached. Start it with <code>uvicorn app.main:app --port 8001</code>; this page reconnects by itself.</Notice>}
+        {health && !health.git && <Notice>Git was not found on this computer. Install Git, then restart Lorekeep.</Notice>}
+        {health && !health.ai_available && <Notice>The Claude Agent SDK is not installed, so questions cannot be answered yet. Browsing history still works.</Notice>}
+        {repos === null && !offline && <Busy>Loading your repositories</Busy>}
+
+        {repos?.length === 0 && (
+          <section className="welcome">
+            <span className="tile"><FolderGit2 size={26} aria-hidden="true" /></span>
+            <h1>Ask why your code is the way it is</h1>
+            <p className="sub">Add a repository. Lorekeep reads its history once, then answers your questions with every claim tied to a commit you can open.</p>
+            <div className="panel glass"><AddForm onAdded={(r) => { loadRepos(); go(r.id); }} /></div>
+          </section>
+        )}
+
+        {repo && <RepoStrip repo={repo} onChanged={loadRepos} />}
+        {repo?.status === "ready" && (
+          route.tab === "ask"
+            ? <AskTab key={repo.id} repo={repo} onOpenCommit={openCommit} />
+            : <HistoryTab key={repo.id} repo={repo} onOpenCommit={openCommit} />
+        )}
       </main>
 
-      {menuOpen && <Dialog className="menu" label="Repositories" onClose={() => setMenuOpen(false)}>
-        <button className="btn text close" onClick={() => setMenuOpen(false)}>Close</button>
-        {nav}
-      </Dialog>}
-      {adding && <Dialog className="modal" label="Add a repository" onClose={() => setAdding(false)}>
-        <h2>Add a repository</h2>
-        <AddForm onAdded={(r) => { setAdding(false); loadRepos(); go(r.id); }} onCancel={() => setAdding(false)} />
-      </Dialog>}
+      {adding && (
+        <Dialog className="modal glass" label="Add a repository" onClose={() => setAdding(false)}>
+          <div className="modal-head">
+            <h2>Add a repository</h2>
+            <button className="icon-btn" onClick={() => setAdding(false)} aria-label="Close"><X size={18} /></button>
+          </div>
+          <AddForm onAdded={(r) => { setAdding(false); loadRepos(); go(r.id); }} />
+        </Dialog>
+      )}
       {repo && open && <CommitDrawer key={open.sha} repo={repo} sha={open.sha} startOnChat={open.chat} onOpenCommit={openCommit} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
-function AddForm({ onAdded, onCancel }: { onAdded: (repo: Repo) => void; onCancel?: () => void }) {
+function RepoSwitcher({ repos, repo, onPick, onAdd }: { repos: Repo[]; repo: Repo; onPick: (id: number) => void; onAdd: () => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", close); };
+  }, [open]);
+
+  return (
+    <div className="switcher" ref={box}>
+      <button className="switcher-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <FolderGit2 size={16} aria-hidden="true" /><span>{repo.name}</span><ChevronsUpDown size={14} aria-hidden="true" />
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div className="menu glass" role="menu" initial={{ opacity: 0, y: -6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }} transition={{ duration: 0.16, ease: EASE }}>
+            {repos.map((r) => (
+              <button key={r.id} role="menuitem" onClick={() => { setOpen(false); onPick(r.id); }}>
+                <span className={`dot ${r.status}`} aria-hidden="true" />
+                <span className="menu-name">{r.name}</span>
+                {r.id === repo.id && <Check size={15} aria-hidden="true" />}
+              </button>
+            ))}
+            <hr />
+            <button role="menuitem" onClick={() => { setOpen(false); onAdd(); }}><Plus size={15} aria-hidden="true" /><span className="menu-name">Add a repository</span></button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function AddForm({ onAdded }: { onAdded: (repo: Repo) => void }) {
   const [source, setSource] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -213,20 +232,21 @@ function AddForm({ onAdded, onCancel }: { onAdded: (repo: Repo) => void; onCance
   return (
     <form className="add-form" onSubmit={submit}>
       <label htmlFor="source">Repository address or folder</label>
-      <input id="source" autoFocus spellCheck={false} autoComplete="off" placeholder="https://github.com/owner/repo" value={source} onChange={(e) => setSource(e.target.value)} />
-      <p className="hint">An https address, or the full path of a Git folder on this computer, such as <code>C:\code\shop</code>. Private repositories work when your own Git can clone them.</p>
-      {error && <p className="field-error" role="alert">{error}</p>}
-      <div className="actions">
-        {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
-        <button className="btn primary" type="submit" disabled={!source.trim() || busy}>{busy ? "Adding" : "Add repository"}</button>
+      <div className="field">
+        <FolderGit2 size={17} aria-hidden="true" />
+        <input id="source" autoFocus spellCheck={false} autoComplete="off" placeholder="https://github.com/owner/repo" value={source} onChange={(e) => setSource(e.target.value)} />
       </div>
+      <p className="hint">An https address, or the full path of a Git folder on this computer, such as <code>C:\code\shop</code>. Private repositories work when your own Git can clone them.</p>
+      {error && <Notice>{error}</Notice>}
+      <button className="btn primary block" type="submit" disabled={!source.trim() || busy}>
+        {busy ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}{busy ? "Adding" : "Add repository"}
+      </button>
     </form>
   );
 }
 
-function RepoView({ repo, tab, setTab, onOpenCommit, onChanged }: {
-  repo: Repo; tab: Tab; setTab: (t: Tab) => void; onOpenCommit: OpenCommit; onChanged: () => void;
-}) {
+/** The line under the top bar: what was read and when, with Update and Remove. */
+function RepoStrip({ repo, onChanged }: { repo: Repo; onChanged: () => void }) {
   const [error, setError] = useState("");
 
   async function run(action: () => Promise<unknown>) {
@@ -245,43 +265,26 @@ function RepoView({ repo, tab, setTab, onOpenCommit, onChanged }: {
 
   return (
     <>
-      <header className="title-row">
-        <div>
-          <h1>{repo.name}</h1>
-          <p className="subline">
-            {repo.status === "syncing" && "Reading the history. A large repository takes a few minutes."}
-            {repo.status === "failed" && "The last attempt to read this repository failed."}
-            {repo.status === "ready" && (
-              <>
-                {count(repo.commit_count, "commit")}
-                {repo.pr_count > 0 && ` · ${count(repo.pr_count, "pull request")}`} · updated {day(repo.synced_at)}
-                {repo.web_url && <> · <a href={repo.web_url} target="_blank" rel="noreferrer">Open on GitHub</a></>}
-              </>
-            )}
-          </p>
-        </div>
-        <div className="actions">
-          <button className="btn" onClick={sync} disabled={repo.status === "syncing"}>{repo.status === "syncing" ? "Updating" : "Update"}</button>
-          <button className="btn text danger" onClick={remove}>Remove</button>
-        </div>
-      </header>
-      {error && <p className="block-error" role="alert">{error}</p>}
-
-      {repo.status === "failed" && (
-        <p className="block-error" role="alert">
-          {repo.error} <button className="btn text" onClick={sync}>Try again</button>
+      <div className="strip">
+        <p>
+          <span className={`dot ${repo.status}`} aria-hidden="true" />
+          {repo.status === "syncing" && "Reading the history. A large repository takes a few minutes."}
+          {repo.status === "failed" && "The last attempt to read this repository failed."}
+          {repo.status === "ready" && (
+            <>
+              {count(repo.commit_count, "commit")}
+              {repo.pr_count > 0 && ` · ${count(repo.pr_count, "pull request")}`} · updated {day(repo.synced_at)}
+            </>
+          )}
         </p>
-      )}
-      {repo.status === "syncing" && <Skeleton rows={5} />}
-      {repo.status === "ready" && (
-        <>
-          <div className="tabs" role="tablist">
-            <button role="tab" aria-selected={tab === "ask"} onClick={() => setTab("ask")}>Ask</button>
-            <button role="tab" aria-selected={tab === "history"} onClick={() => setTab("history")}>History</button>
-          </div>
-          {tab === "ask" ? <AskTab repo={repo} onOpenCommit={onOpenCommit} /> : <HistoryTab repo={repo} onOpenCommit={onOpenCommit} />}
-        </>
-      )}
+        {repo.web_url && <a className="ghost" href={repo.web_url} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden="true" />GitHub</a>}
+        <button className="ghost" onClick={sync} disabled={repo.status === "syncing"}>
+          <RefreshCw className={repo.status === "syncing" ? "spin" : ""} size={14} aria-hidden="true" />{repo.status === "syncing" ? "Updating" : "Update"}
+        </button>
+        <button className="ghost" onClick={remove}><Trash2 size={14} aria-hidden="true" />Remove</button>
+      </div>
+      {error && <Notice>{error}</Notice>}
+      {repo.status === "failed" && <Notice>{repo.error}</Notice>}
     </>
   );
 }
@@ -296,15 +299,15 @@ function useQuestions(repoId: number, commit?: string) {
     load();
   }, [load]);
 
-  const working = questions?.some((q) => q.status === "working") ?? false;
+  const workingId = questions?.find((q) => q.status === "working")?.id ?? null;
   useEffect(() => {
-    if (!working) return;
+    if (!workingId) return;
     const timer = setInterval(load, 1000);
     return () => clearInterval(timer);
-  }, [working, load]);
+  }, [workingId, load]);
 
   async function ask(question: string): Promise<Question | null> {
-    if (!question.trim() || working) return null;
+    if (!question.trim() || workingId) return null;
     setError("");
     try {
       const created = await api.ask(repoId, question.trim(), commit);
@@ -321,171 +324,185 @@ function useQuestions(repoId: number, commit?: string) {
     load();
   }
 
-  return { questions, working, error, ask, remove };
+  async function stop() {
+    if (workingId) await api.stopQuestion(workingId).catch(() => undefined);
+    load();
+  }
+
+  return { questions, working: workingId !== null, error, ask, remove, stop };
 }
 
-function AskTab({ repo, onOpenCommit }: { repo: Repo; onOpenCommit: OpenCommit }) {
-  const { questions, working, error, ask: send, remove } = useQuestions(repo.id);
-  const [text, setText] = useState("");
-  const [currentId, setCurrentId] = useState<number | null>(null);
-  const [hot, setHot] = useState<string | null>(null); // the commit under the pointer, lit in both the answer and the thread
-  const current = questions?.find((q) => q.id === currentId) ?? questions?.[0] ?? null;
+type Chat = ReturnType<typeof useQuestions>;
 
-  async function ask(question: string) {
-    const created = await send(question);
+/** The prompt box: a glass field with the send button inside it, which turns into Stop while Claude works. */
+function Prompt({ label, placeholder, chat, onAsked, context }: {
+  label: string; placeholder: string; chat: Chat; onAsked?: (q: Question) => void; context?: ReactNode;
+}) {
+  const [text, setText] = useState("");
+
+  async function send() {
+    const created = await chat.ask(text);
     if (created) {
-      setCurrentId(created.id);
       setText("");
+      onAsked?.(created);
     }
   }
 
-  const thread = current ? [...current.citations].sort((a, b) => toDate(a.date).getTime() - toDate(b.date).getTime()) : [];
+  return (
+    <form className="prompt glass" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      <textarea aria-label={label} rows={1} placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+      <div className="prompt-bar">
+        {context}
+        <span className="prompt-hint">{chat.working ? "Reading the history" : <><kbd>Enter</kbd> to ask</>}</span>
+        {chat.working
+          ? <button className="send stop" type="button" onClick={chat.stop} aria-label="Stop" title="Stop"><Square size={14} fill="currentColor" /></button>
+          : <button className="send" type="submit" disabled={!text.trim()} aria-label="Ask" title="Ask"><ArrowUp size={18} /></button>}
+      </div>
+      {chat.error && <Notice>{chat.error}</Notice>}
+    </form>
+  );
+}
+
+function AskTab({ repo, onOpenCommit }: { repo: Repo; onOpenCommit: OpenCommit }) {
+  const chat = useQuestions(repo.id);
+  const { questions, remove } = chat;
+  const [currentId, setCurrentId] = useState<number | null>(null);
+  const [hot, setHot] = useState<string | null>(null); // the commit under the pointer, lit in the answer and in the evidence
+  const current = questions?.find((q) => q.id === currentId) ?? questions?.[0] ?? null;
   const earlier = questions?.filter((q) => q.id !== current?.id) ?? [];
+  const ask = (text: string) => chat.ask(text).then((q) => q && setCurrentId(q.id));
+  const prompt = (
+    <Prompt label="Your question" placeholder="Why do we verify email with a code instead of a link?" chat={chat} onAsked={(q) => setCurrentId(q.id)}
+      context={<span className="chip"><GitBranch size={13} aria-hidden="true" />{repo.name}</span>} />
+  );
+
+  if (questions === null) return <Busy>Loading your questions</Busy>;
+  if (!current) {
+    return (
+      <section className="hero">
+        <h1>Why is the code this way?</h1>
+        <p className="sub">Ask anything about {repo.name}. Every answer points to the commits behind it.</p>
+        {prompt}
+        <ul className="starters">
+          {SUGGESTIONS.map(({ icon: Icon, text }, i) => (
+            <motion.li key={text} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 * i + 0.1, duration: 0.4, ease: EASE }}>
+              <button className="glass" onClick={() => ask(text)}><Icon size={17} aria-hidden="true" />{text}</button>
+            </motion.li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
 
   return (
     <div className="ask">
       <div className="ask-main">
-        <form className="composer" onSubmit={(e) => { e.preventDefault(); ask(text); }}>
-          <label htmlFor="question">Ask about this repository's history</label>
-          <textarea id="question" rows={2} placeholder="Why do we verify email with a code instead of a link?" value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(text); } }} />
-          <div className="composer-foot">
-            <span className="hint">{working ? "One investigation runs at a time." : "Enter to ask, Shift and Enter for a new line."}</span>
-            <button className="btn primary" type="submit" disabled={!text.trim() || working}>{working ? "Investigating" : "Ask"}</button>
-          </div>
-          {error && <p className="field-error" role="alert">{error}</p>}
-        </form>
+        {prompt}
+        <motion.article key={current.id} className="answer panel glass" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: EASE }}>
+          <h1>{current.question}</h1>
+          <p className="meta">
+            Asked {day(current.created_at)}
+            {current.status === "done" && ` · ${count(current.steps.length, "lookup")} · ${count(current.citations.length, "commit")} cited`}
+          </p>
+          {current.status === "working" && <Steps steps={current.steps} />}
+          {current.status === "failed" && <Notice>This question could not be answered. {current.answer}</Notice>}
+          {current.status === "done" && current.answer && <Prose answer={current.answer} citations={current.citations} hot={hot} setHot={setHot} onOpenCommit={onOpenCommit} />}
+        </motion.article>
+      </div>
 
-        {questions === null && <Skeleton rows={5} />}
-        {questions?.length === 0 && !current && (
-          <section className="starters">
-            <h2>Questions to start with</h2>
-            <ul>
-              {SUGGESTIONS.map((s) => <li key={s}><button className="row-link" onClick={() => ask(s)}>{s}</button></li>)}
+      <aside className="rail">
+        {current.status === "done" && current.citations.length > 0 && (
+          <section className="panel glass">
+            <h2><GitCommitHorizontal size={16} aria-hidden="true" />Evidence</h2>
+            <Evidence citations={current.citations} hot={hot} setHot={setHot} onOpenCommit={onOpenCommit} />
+          </section>
+        )}
+        {earlier.length > 0 && (
+          <section className="panel glass">
+            <h2><History size={16} aria-hidden="true" />Earlier questions</h2>
+            <ul className="earlier">
+              {earlier.map((q) => (
+                <li key={q.id}>
+                  <button className="earlier-main" onClick={() => { setCurrentId(q.id); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                    <span>{q.question}</span>
+                    <small>{q.status === "working" ? "Investigating" : q.status === "failed" ? "No answer" : `${count(q.citations.length, "commit")} cited`} · {day(q.created_at)}</small>
+                  </button>
+                  <button className="icon-btn small" aria-label={`Remove the question: ${q.question}`} title="Remove" onClick={() => remove(q.id)}><Trash2 size={14} /></button>
+                </li>
+              ))}
             </ul>
           </section>
         )}
-        {current && <Answer question={current} hot={hot} setHot={setHot} onOpenCommit={onOpenCommit} />}
-      </div>
-
-      {(current || earlier.length > 0) && (
-        <aside className="rail">
-          {current?.status === "working" && (
-            <section className="panel" aria-live="polite">
-              <h2>What Claude is reading</h2>
-              {current.steps.length === 0 ? <p className="hint">Starting the investigation.</p> : (
-                <ol className="thread">
-                  {current.steps.slice(-8).map((step, i, shown) => (
-                    <li key={current.steps.length - shown.length + i} className={i === shown.length - 1 ? "hot" : ""}><p className="thread-step">{step}</p></li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          )}
-          {current?.status === "done" && (
-            <section className="panel">
-              <h2>Commits this answer rests on</h2>
-              {thread.length === 0 ? <p className="hint">This answer cites no commits, so nothing in it can be checked against the history.</p> : (
-                <ol className="thread">
-                  {thread.map((c, i) => (
-                    <li key={c.sha} className={hot === c.sha ? "hot" : ""}>
-                      {i > 0 && <p className="thread-gap">{gap(thread[i - 1].date, c.date)}</p>}
-                      <button className="thread-item" onClick={() => onOpenCommit(c.sha)} onMouseEnter={() => setHot(c.sha)} onMouseLeave={() => setHot(null)} onFocus={() => setHot(c.sha)} onBlur={() => setHot(null)}>
-                        <span className="thread-meta"><time dateTime={c.date}>{day(c.date)}</time><code>{c.sha.slice(0, 7)}</code></span>
-                        <span className="thread-subject">{c.subject}</span>
-                        <span className="thread-author">{c.author}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          )}
-          {earlier.length > 0 && (
-            <section className="earlier">
-              <h2>Earlier questions</h2>
-              <ul>
-                {earlier.map((q) => (
-                  <li key={q.id}>
-                    <button className="row-link" onClick={() => setCurrentId(q.id)}>
-                      <span>{q.question}</span>
-                      <span className="row-sub">{q.status === "working" ? "Investigating" : q.status === "failed" ? "Failed" : `${count(q.citations.length, "commit")} cited`} · {day(q.created_at)}</span>
-                    </button>
-                    <button className="btn text" aria-label={`Remove the question: ${q.question}`} onClick={() => remove(q.id)}>Remove</button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </aside>
-      )}
+      </aside>
     </div>
   );
 }
 
-function Answer({ question, hot, setHot, onOpenCommit }: {
-  question: Question; hot: string | null; setHot: (sha: string | null) => void; onOpenCommit: OpenCommit;
-}) {
-  const known = new Map(question.citations.map((c) => [c.cited_as, c]));
+/** What Claude has looked at so far: finished lookups ticked, the current one spinning. */
+function Steps({ steps }: { steps: string[] }) {
+  const shown = steps.slice(-6);
+  const offset = steps.length - shown.length;
   return (
-    <article className="answer">
-      <h2>{question.question}</h2>
-      <p className="subline">
-        Asked {day(question.created_at)}
-        {question.status === "working" && ` · ${count(question.steps.length, "step")} so far`}
-        {question.status === "done" && ` · ${count(question.steps.length, "lookup")} in the history · ${count(question.citations.length, "commit")} cited`}
-      </p>
-      {question.status === "working" && <Skeleton rows={4} />}
-      {question.status === "failed" && <p className="block-error" role="alert">This question could not be answered. {question.answer}</p>}
-      {question.status === "done" && question.answer && (
-        <div className="prose">{renderAnswer(question.answer, known, hot, setHot, onOpenCommit)}</div>
-      )}
-    </article>
+    <ol className="steps" aria-label="What Claude is reading">
+      <AnimatePresence initial={false}>
+        {shown.map((step, i) => (
+          <motion.li key={offset + i} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+            {i === shown.length - 1 ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Check size={15} aria-hidden="true" />}
+            {step}
+          </motion.li>
+        ))}
+      </AnimatePresence>
+      {steps.length === 0 && <li><LoaderCircle className="spin" size={15} aria-hidden="true" />Starting the investigation</li>}
+    </ol>
   );
 }
 
-/** Minimal formatter for the answer: paragraphs, "- " lists, **bold**, `code` and [commit] links. */
-function renderAnswer(text: string, known: Map<string, Citation>, hot: string | null, setHot: (sha: string | null) => void, open: (sha: string) => void): ReactNode[] {
-  const inline = (line: string, key: string): ReactNode[] =>
-    line.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[0-9a-f]{7,40}\])/g).map((part, i) => {
-      const k = `${key}-${i}`;
-      if (part.startsWith("**")) return <strong key={k}>{part.slice(2, -2)}</strong>;
-      if (part.startsWith("`")) return <code key={k}>{part.slice(1, -1)}</code>;
+/** The cited commits in the order they were made, with the time that passed between them. */
+function Evidence({ citations, hot, setHot, onOpenCommit }: { citations: Citation[]; onOpenCommit: OpenCommit } & Hot) {
+  const byDate = [...citations].sort((a, b) => toDate(a.date).getTime() - toDate(b.date).getTime());
+  return (
+    <ol className="evidence">
+      {byDate.map((c, i) => (
+        <li key={c.sha}>
+          {i > 0 && <span className="gap">{gap(byDate[i - 1].date, c.date)}</span>}
+          <button className={hot === c.sha ? "hot" : ""} onClick={() => onOpenCommit(c.sha)}
+            onMouseEnter={() => setHot(c.sha)} onMouseLeave={() => setHot(null)} onFocus={() => setHot(c.sha)} onBlur={() => setHot(null)}>
+            <span className="evidence-top"><code>{c.sha.slice(0, 7)}</code><time dateTime={c.date}>{day(c.date)}</time></span>
+            <span className="evidence-subject">{c.subject}</span>
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** An answer: paragraphs, lists, bold, code, and commit ids turned into chips that open the commit. */
+function Prose({ answer, citations, hot, setHot, onOpenCommit }: { answer: string; citations: Citation[]; onOpenCommit: OpenCommit } & Hot) {
+  const known = new Map(citations.map((c) => [c.cited_as, c]));
+  const inline = (text: string): ReactNode[] =>
+    text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[0-9a-f]{7,40}\])/g).map((part, i) => {
+      if (part.startsWith("**")) return <strong key={i}>{part.slice(2, -2)}</strong>;
+      if (part.startsWith("`")) return <code key={i}>{part.slice(1, -1)}</code>;
       const cite = /^\[([0-9a-f]{7,40})\]$/.exec(part);
-      if (cite) {
-        const commit = known.get(cite[1]);
-        return commit
-          ? <button key={k} className={`cite ${hot === commit.sha ? "hot" : ""}`} onClick={() => open(commit.sha)} title={commit.subject}
-              onMouseEnter={() => setHot(commit.sha)} onMouseLeave={() => setHot(null)} onFocus={() => setHot(commit.sha)} onBlur={() => setHot(null)}>{cite[1].slice(0, 7)}</button>
-          : <span key={k} className="cite unknown" title="This id does not match a commit in the repository">{cite[1].slice(0, 7)} not found</span>;
-      }
-      return part;
+      if (!cite) return part;
+      const commit = known.get(cite[1]);
+      if (!commit) return <span key={i} className="cite unknown" title="This id does not match a commit in the repository">{cite[1].slice(0, 7)} not found</span>;
+      return (
+        <button key={i} className={`cite ${hot === commit.sha ? "hot" : ""}`} title={commit.subject} onClick={() => onOpenCommit(commit.sha)}
+          onMouseEnter={() => setHot(commit.sha)} onMouseLeave={() => setHot(null)} onFocus={() => setHot(commit.sha)} onBlur={() => setHot(null)}>
+          <GitCommitHorizontal size={12} aria-hidden="true" />{cite[1].slice(0, 7)}
+        </button>
+      );
     });
 
-  const blocks: ReactNode[] = [];
-  let items: string[] = [];
-  const flush = () => {
-    if (items.length) blocks.push(<ul key={`ul-${blocks.length}`}>{items.map((item, i) => <li key={i}>{inline(item, `li-${blocks.length}-${i}`)}</li>)}</ul>);
-    items = [];
-  };
-  let code: string[] | null = null; // the lines of an open ``` block
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("```")) {
-      flush();
-      if (code) blocks.push(<pre key={`pre-${blocks.length}`} className="diff" tabIndex={0}><span>{code.join("\n")}</span></pre>);
-      code = code ? null : [];
-    } else if (code) code.push(raw);
-    else if (/^[-*] /.test(line)) items.push(line.slice(2));
-    else {
-      flush();
-      if (line) blocks.push(<p key={`p-${blocks.length}`}>{inline(line.replace(/^#+\s*/, ""), `p-${blocks.length}`)}</p>);
-    }
-  }
-  flush();
-  if (code) blocks.push(<pre key="pre-open" className="diff" tabIndex={0}><span>{code.join("\n")}</span></pre>);
-  return blocks;
+  return (
+    <div className="prose">
+      {blocksOf(answer).map((block, i) =>
+        block.kind === "pre" ? <pre key={i} className="code" tabIndex={0}>{block.text}</pre>
+          : <p key={i} className={block.kind}>{inline(block.text)}</p>)}
+    </div>
+  );
 }
 
 function HistoryTab({ repo, onOpenCommit }: { repo: Repo; onOpenCommit: OpenCommit }) {
@@ -509,35 +526,46 @@ function HistoryTab({ repo, onOpenCommit }: { repo: Repo; onOpenCommit: OpenComm
 
   return (
     <section className="history">
-      <div className="toolbar">
-        <input type="search" aria-label="Search commit messages" placeholder="Search messages" value={q} onChange={(e) => setQ(e.target.value)} />
-        <input type="search" aria-label="Filter by file path" placeholder="File path contains" spellCheck={false} value={path} onChange={(e) => setPath(e.target.value)} />
-        <p className="tally" aria-live="polite">
+      <div className="history-head">
+        <h1>History</h1>
+        <p className="meta" aria-live="polite">
           {commits && (cut
-            ? `${filtered ? "First" : "Newest"} ${HISTORY_LIMIT} of ${filtered ? "the matches" : count(repo.commit_count, "commit")}. Search to narrow.`
-            : `${count(commits.length, "commit")}${filtered ? ` of ${repo.commit_count.toLocaleString()}` : ""}`)}
+            ? `${filtered ? "First" : "Newest"} ${HISTORY_LIMIT} shown. Search to narrow.`
+            : filtered ? `${count(commits.length, "commit")} of ${repo.commit_count.toLocaleString()}` : count(commits.length, "commit"))}
         </p>
       </div>
-      {failed && <p className="block-error" role="alert">The commits could not be loaded. Check that the Lorekeep server is running.</p>}
-      {commits === null && !failed && <Skeleton rows={8} />}
+      <div className="filters">
+        <div className="field glass"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search commit messages" placeholder="Search commit messages" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <div className="field glass"><Filter size={16} aria-hidden="true" /><input type="search" aria-label="Filter by file path" placeholder="File path contains" spellCheck={false} value={path} onChange={(e) => setPath(e.target.value)} /></div>
+      </div>
+      {failed && <Notice>The commits could not be loaded. Check that the Lorekeep server is running.</Notice>}
+      {commits === null && !failed && <Busy>Loading commits</Busy>}
       {commits?.length === 0 && <p className="empty">No commit matches. Try fewer words, or part of a file name.</p>}
       {commits && commits.length > 0 && (
-        <>
-          <div className="commit-head" aria-hidden="true"><span>Commit</span><span>Message</span><span>Author</span><span>Date</span></div>
-          <ul className="commits">
-            {commits.map((c) => (
-              <li key={c.sha}>
-                <button className="commit-row" onClick={() => onOpenCommit(c.sha)}>
-                  <code>{c.sha.slice(0, 7)}</code>
-                  <span className="commit-subject">{c.subject}</span>
-                  <span className="commit-author">{c.author}</span>
-                  <time dateTime={c.date}>{day(c.date)}</time>
-                </button>
-                <button className="btn" aria-label={`Chat about the commit: ${c.subject}`} onClick={() => onOpenCommit(c.sha, true)}>Chat</button>
+        <ul className="commits panel glass">
+          {commits.map((c, i) => {
+            const newMonth = !filtered && (i === 0 || month(commits[i - 1].date) !== month(c.date));
+            return (
+              <li key={c.sha} style={{ "--i": Math.min(i, 14) } as CSSProperties}>
+                {newMonth && <h2>{month(c.date)}</h2>}
+                <div className="commit">
+                  <button className="commit-main" onClick={() => onOpenCommit(c.sha)}>
+                    <Avatar name={c.author} />
+                    <span className="commit-text">
+                      <span className="commit-subject">{c.subject}</span>
+                      <span className="commit-meta">
+                        <code>{c.sha.slice(0, 7)}</code>{c.author}
+                        {c.branch && <span className="badge"><GitBranch size={12} aria-hidden="true" />{c.branch}</span>}
+                      </span>
+                    </span>
+                    <time dateTime={c.date}>{filtered ? day(c.date) : dayShort(c.date)}</time>
+                  </button>
+                  <button className="ghost" aria-label={`Chat about the commit: ${c.subject}`} onClick={() => onOpenCommit(c.sha, true)}><MessageSquare size={14} aria-hidden="true" />Chat</button>
+                </div>
               </li>
-            ))}
-          </ul>
-        </>
+            );
+          })}
+        </ul>
       )}
     </section>
   );
@@ -550,47 +578,54 @@ function CommitDrawer({ repo, sha, startOnChat, onOpenCommit, onClose }: {
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"changes" | "chat">(startOnChat ? "chat" : "changes");
   const chat = useQuestions(repo.id, sha);
+  const asked = chat.questions?.length ?? 0;
 
   useEffect(() => {
-    setCommit(null);
-    setError("");
     api.commit(repo.id, sha).then(setCommit).catch((err) => setError((err as Error).message));
   }, [repo.id, sha]);
 
   return (
-    <Dialog className="drawer" label="Commit details" onClose={onClose}>
+    <Dialog className="drawer glass" label="Commit details" onClose={onClose}>
       <div className="drawer-head">
-        <code>{sha.slice(0, 10)}</code>
-        {repo.web_url && <a href={`${repo.web_url}/commit/${sha}`} target="_blank" rel="noreferrer">Open on GitHub</a>}
-        <button className="btn" autoFocus onClick={onClose}>Close</button>
+        <span className="chip"><GitCommitHorizontal size={13} aria-hidden="true" /><code>{sha.slice(0, 10)}</code></span>
+        {repo.web_url && <a className="ghost" href={`${repo.web_url}/commit/${sha}`} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden="true" />GitHub</a>}
+        <button className="icon-btn" autoFocus onClick={onClose} aria-label="Close"><X size={18} /></button>
       </div>
-      {error && <p className="block-error" role="alert">This commit could not be loaded. {error}</p>}
-      {!commit && !error && <Skeleton rows={10} />}
+      {error && <Notice>This commit could not be loaded. {error}</Notice>}
+      {!commit && !error && <Busy>Loading the commit</Busy>}
       {commit && (
         <>
-          <h2>{commit.subject}</h2>
-          <p className="subline">{commit.author} · {day(commit.date)}</p>
-          <div className="tabs" role="tablist">
-            <button role="tab" aria-selected={tab === "changes"} onClick={() => setTab("changes")}>Changes</button>
-            <button role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>
-              Chat{chat.questions && chat.questions.length > 0 ? ` (${chat.questions.length})` : ""}
-            </button>
+          <h2 className="drawer-title">{commit.subject}</h2>
+          <p className="byline">
+            <Avatar name={commit.author} />{commit.author} · {day(commit.date)}
+            {commit.branch && <span className="badge"><GitBranch size={12} aria-hidden="true" />only on {commit.branch}</span>}
+          </p>
+          <div className="seg" role="tablist">
+            {(["changes", "chat"] as const).map((t) => (
+              <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
+                {tab === t && <motion.span className="seg-pill" layoutId="drawer-seg" transition={SPRING} />}
+                {t === "changes" ? <FileCode size={15} aria-hidden="true" /> : <MessageSquare size={15} aria-hidden="true" />}
+                <span>{t === "changes" ? "Changes" : asked ? `Chat (${asked})` : "Chat"}</span>
+              </button>
+            ))}
           </div>
           {tab === "chat" && <CommitChat chat={chat} onOpenCommit={onOpenCommit} />}
-          {tab === "changes" && <>
-          {commit.body && <p className="commit-body">{commit.body}</p>}
-          <h3>{count(commit.files.length, "file")} changed</h3>
-          <ul className="files">
-            {commit.files.map((f) => (
-              <li key={f.path}><code>{f.path}</code><span className="add">+{f.added}</span><span className="del">−{f.deleted}</span></li>
-            ))}
-          </ul>
-          <pre className="diff" tabIndex={0} aria-label="Diff">
-            {commit.diff.split("\n").map((line, i) => (
-              <span key={i} className={/^\+(?!\+\+ )/.test(line) ? "add" : /^-(?!-- )/.test(line) ? "del" : /^(@@|diff )/.test(line) ? "meta" : ""}>{line + "\n"}</span>
-            ))}
-          </pre>
-          </>}
+          {tab === "changes" && (
+            <>
+              {commit.body && <p className="commit-body">{commit.body}</p>}
+              <h3>{count(commit.files.length, "file")} changed</h3>
+              <ul className="files">
+                {commit.files.map((f) => (
+                  <li key={f.path}><FileCode size={14} aria-hidden="true" /><code>{f.path}</code><span className="plus">+{f.added}</span><span className="minus">−{f.deleted}</span></li>
+                ))}
+              </ul>
+              <pre className="code diff" tabIndex={0} aria-label="Diff">
+                {commit.diff.split("\n").map((line, i) => (
+                  <span key={i} className={/^\+(?!\+\+ )/.test(line) ? "plus" : /^-(?!-- )/.test(line) ? "minus" : /^(@@|diff )/.test(line) ? "hunk" : ""}>{line + "\n"}</span>
+                ))}
+              </pre>
+            </>
+          )}
         </>
       )}
     </Dialog>
@@ -598,9 +633,8 @@ function CommitDrawer({ repo, sha, startOnChat, onOpenCommit, onClose }: {
 }
 
 /** The saved conversation about one commit: every earlier question and answer, and a box to ask the next. */
-function CommitChat({ chat, onOpenCommit }: { chat: ReturnType<typeof useQuestions>; onOpenCommit: OpenCommit }) {
-  const { questions, working, error, ask, remove } = chat;
-  const [text, setText] = useState("");
+function CommitChat({ chat, onOpenCommit }: { chat: Chat; onOpenCommit: OpenCommit }) {
+  const { questions, ask, remove } = chat;
   const end = useRef<HTMLDivElement>(null);
 
   // Bring a newly asked question into view. An arriving answer does not scroll, so it is read from its start.
@@ -608,50 +642,29 @@ function CommitChat({ chat, onOpenCommit }: { chat: ReturnType<typeof useQuestio
     end.current?.scrollIntoView({ block: "end" });
   }, [questions?.length]);
 
-  async function send(question: string) {
-    if (await ask(question)) setText("");
-  }
-
   return (
     <div className="chat">
-      {questions === null && <Skeleton rows={4} />}
+      {questions === null && <Busy>Loading the conversation</Busy>}
       {questions?.length === 0 && (
-        <section className="starters">
-          <h3>Nothing asked about this commit yet</h3>
-          <ul>
-            {COMMIT_SUGGESTIONS.map((s) => <li key={s}><button className="row-link" onClick={() => send(s)}>{s}</button></li>)}
-          </ul>
-        </section>
+        <ul className="starters column">
+          {COMMIT_SUGGESTIONS.map((s) => <li key={s}><button className="glass" onClick={() => ask(s)}><MessageSquare size={16} aria-hidden="true" />{s}</button></li>)}
+        </ul>
       )}
       {questions?.map((q) => (
         <article key={q.id} className="turn">
-          <div className="turn-head">
-            <h3>{q.question}</h3>
-            {q.status !== "working" && <button className="btn text" aria-label={`Remove the question: ${q.question}`} onClick={() => remove(q.id)}>Remove</button>}
+          <div className="bubble-row">
+            {q.status !== "working" && <button className="icon-btn small" aria-label={`Remove the question: ${q.question}`} title="Remove" onClick={() => remove(q.id)}><Trash2 size={14} /></button>}
+            <p className="bubble">{q.question}</p>
           </div>
-          <p className="subline">
-            {day(q.created_at)}
-            {q.status === "working" && ` · ${q.steps[q.steps.length - 1] ?? "Starting the investigation"}`}
-            {q.status === "done" && ` · ${count(q.steps.length, "lookup")} in the history`}
-          </p>
-          {q.status === "working" && <Skeleton rows={3} />}
-          {q.status === "failed" && <p className="block-error" role="alert">This question could not be answered. {q.answer}</p>}
-          {q.status === "done" && q.answer && (
-            <div className="prose">{renderAnswer(q.answer, new Map(q.citations.map((c) => [c.cited_as, c])), null, () => undefined, onOpenCommit)}</div>
-          )}
+          {q.status === "working" && <Steps steps={q.steps.slice(-1)} />}
+          {q.status === "failed" && <Notice>This question could not be answered. {q.answer}</Notice>}
+          {q.status === "done" && q.answer && <Prose answer={q.answer} citations={q.citations} hot={null} setHot={() => undefined} onOpenCommit={onOpenCommit} />}
         </article>
       ))}
-      <form className="composer" onSubmit={(e) => { e.preventDefault(); send(text); }}>
+      <div className="chat-foot">
         <div ref={end} />
-        <textarea aria-label="Ask about this commit" rows={1} placeholder="Ask about this commit" value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(text); } }} />
-        <div className="composer-foot">
-          <span className="hint">{working ? "Claude is reading the history." : "This conversation is saved with the commit."}</span>
-          <button className="btn primary" type="submit" disabled={!text.trim() || working}>{working ? "Investigating" : "Ask"}</button>
-        </div>
-        {error && <p className="field-error" role="alert">{error}</p>}
-      </form>
+        <Prompt label="Ask about this commit" placeholder="What would break if this were reverted?" chat={chat} />
+      </div>
     </div>
   );
 }

@@ -27,6 +27,7 @@ brackets, like [a1b2c3d4e5]. Cite only commits you opened or saw in tool results
 - Separate what the history states from what you infer. If the reason was never written down, say \
 so plainly and give your best reading of the code change, labelled as an inference.
 - If the history does not contain the answer, say that. Never invent commits, dates or motives.
+- A commit marked as only on a branch is not part of the main branch. Say so when you rely on one.
 - Write plain paragraphs and simple "- " lists. No headings and no tables. Keep it under 300 words \
 unless the question needs more.
 
@@ -57,6 +58,10 @@ TOOL_SPECS = [
      {"path": "Exact file path", "start": "First line number", "end": "Last line number"}, ["path", "start", "end"]),
     ("search_pull_requests", "Search pull request titles and descriptions, where the discussion behind a change often lives.",
      {"text": "Words to look for"}, ["text"]),
+    ("search_discussions", "Search issues, and the comments people left on issues and pull requests.",
+     {"text": "Words to look for"}, ["text"]),
+    ("show_discussion", "Read one pull request or issue in full, with every comment on it in order.",
+     {"number": "The pull request or issue number"}, ["number"]),
 ]
 
 TIME_LIMIT = 600  # seconds; a stuck investigation fails instead of staying "working" until a restart
@@ -65,6 +70,7 @@ STEP_LABELS = {
     "search_commits": "Searching commits", "show_commit": "Reading commit", "file_history": "Tracing file history",
     "list_files": "Listing files", "read_file": "Reading file", "search_code": "Searching the code",
     "who_changed_lines": "Checking who changed lines", "search_pull_requests": "Searching pull requests",
+    "search_discussions": "Searching issues and comments", "show_discussion": "Reading discussion",
 }
 
 
@@ -75,7 +81,7 @@ def _build_server(repo_id: int):
     for name, description, params, required in TOOL_SPECS:
         schema = {
             "type": "object",
-            "properties": {k: {"type": "integer" if k in ("start", "end") else "string", "description": v}
+            "properties": {k: {"type": "integer" if k in ("start", "end", "number") else "string", "description": v}
                            for k, v in params.items()},
             "required": required,
         }
@@ -95,7 +101,7 @@ def _build_server(repo_id: int):
 
 def describe_step(name: str, args: dict) -> str:
     short = name.removeprefix("mcp__repo__")
-    detail = args.get("text") or args.get("sha", "")[:10] or args.get("path") or args.get("prefix") or ""
+    detail = args.get("text") or args.get("sha", "")[:10] or args.get("path") or args.get("prefix") or args.get("number") or ""
     return f"{STEP_LABELS.get(short, short)}{': ' + str(detail)[:80] if detail else ''}"
 
 
@@ -117,6 +123,7 @@ async def _ask(repo_id: int, question: str, on_step) -> str:
             setting_sources=[],
             strict_mcp_config=True,
             model=os.environ.get("LOREKEEP_MODEL") or None,  # unset: the login's default model
+            max_budget_usd=float(os.environ["LOREKEEP_MAX_USD"]) if os.environ.get("LOREKEEP_MAX_USD") else None,
         )
         answer, error = "", ""
 
@@ -170,6 +177,16 @@ def build_prompt(row: dict) -> str:
     return "\n\n".join(parts)
 
 
+_running: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Task]] = {}
+
+
+def stop(question_id: int) -> None:
+    """Cancel a running investigation. Its thread then records the question as stopped."""
+    entry = _running.get(question_id)
+    if entry:
+        entry[0].call_soon_threadsafe(entry[1].cancel)
+
+
 def answer_question(question_id: int) -> None:
     """Runs in a background thread and writes progress and the result to the question row."""
     row = db.one("SELECT * FROM questions WHERE id = ?", (question_id,))
@@ -179,9 +196,17 @@ def answer_question(question_id: int) -> None:
         steps.append(step)
         db.execute("UPDATE questions SET steps = ? WHERE id = ?", (json.dumps(steps), question_id))
 
+    async def run() -> str:
+        _running[question_id] = (asyncio.get_running_loop(), asyncio.current_task())
+        return await _ask(row["repo_id"], build_prompt(row), on_step)
+
     try:
-        answer = asyncio.run(_ask(row["repo_id"], build_prompt(row), on_step))
+        answer = asyncio.run(run())
         db.execute("UPDATE questions SET status = 'done', answer = ?, citations = ? WHERE id = ?",
                    (answer, json.dumps(citations_in(row["repo_id"], answer)), question_id))
+    except asyncio.CancelledError:
+        db.execute("UPDATE questions SET status = 'failed', answer = 'You stopped this investigation.' WHERE id = ?", (question_id,))
     except Exception as exc:
         db.execute("UPDATE questions SET status = 'failed', answer = ? WHERE id = ?", (str(exc)[:500], question_id))
+    finally:
+        _running.pop(question_id, None)
