@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Ask why your code is the way it is. Every answer points to the commits behind it." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 2v20M7 13c7 0 10-2 10-6' fill='none' stroke='%231b6c80' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='7' cy='13' r='3.25' fill='%23fff' stroke='%231b6c80' stroke-width='2'/%3E%3Ccircle cx='17' cy='6' r='2.5' fill='%231b6c80'/%3E%3C/svg%3E" />
+    <title>Lorekeep</title>
+    <script>
+      // Before first paint: a chosen theme (or ?theme=light in the address) wins over the system setting.
+      var theme = new URLSearchParams(location.search).get("theme") || localStorage.getItem("lorekeep-theme");
+      if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

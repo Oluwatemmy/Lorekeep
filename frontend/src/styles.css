@@ -1,0 +1,1117 @@
+/* Lorekeep. One tinted frame (sidebar) around a white sheet; colour only on commit ids and the evidence thread.
+   Grid at 1440: sidebar 228 + sheet 1204 + inset 8. Sheet padding 24 leaves 1156 = answer 720 + gap 24 + rail 412. */
+
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f3f6f6, #0b0c0c);
+  --surface: light-dark(#ffffff, #121313);
+  --raised: light-dark(#f4f6f7, #1a1b1b);
+  --active: light-dark(#e8ecec, #232525);
+  --border: light-dark(#e4e8e9, #2a2c2c);
+  --rule: light-dark(#eef0f1, #1f2121);
+  --control: light-dark(#cdd0d2, #454848);
+  --text: light-dark(#131416, #f1f2f2);
+  --muted: light-dark(#5d5f60, #b1b4b4);
+  --accent: light-dark(#1b6c80, #6cc0d3);
+  --primary: light-dark(#1d1f20, #f1f2f2);
+  --on-primary: light-dark(#ffffff, #121313);
+  --negative: light-dark(#c4242a, #ee6a80);
+  --add-bg: light-dark(#dcfae5, #14281c);
+  --add-ink: light-dark(#04250e, #7fd9a6);
+  --del-bg: light-dark(#ffedea, #2e1a1f);
+  --del-ink: light-dark(#831c1e, #f29aa8);
+  --notice-bg: light-dark(#fffbeb, #2a2210);
+  --notice-ink: light-dark(#92400e, #ecc267);
+  --notice-edge: light-dark(#fde68a, #4d3f17);
+
+  --gap: 24px;
+  --control-height: 32px;
+  --sidebar-width: 228px;
+  --font: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", monospace; /* commit ids, file paths and diffs only */
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html:has(dialog[open]) {
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font: 400 14px/20px var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+}
+
+h1, h2, h3, p, ul, ol, pre {
+  margin: 0;
+  padding: 0;
+}
+
+ul, ol {
+  list-style: none;
+}
+
+button, input, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Shell */
+
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  padding: 20px 8px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.topbar {
+  display: none;
+}
+
+.sheet {
+  margin: 8px 8px 8px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  min-width: 0;
+}
+
+.content {
+  max-width: 1204px;
+  margin: 0 auto;
+  padding: 24px;
+  container-type: inline-size;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mark {
+  color: var(--accent);
+  flex: none;
+}
+
+/* Navigation */
+
+.group {
+  padding: 0 12px 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.nav-empty {
+  padding: 0 12px 12px;
+  color: var(--muted);
+}
+
+.nav-row {
+  display: grid;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 12px;
+  align-content: center;
+  text-align: left;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+}
+
+.nav-row:hover,
+.nav-row[aria-current] {
+  background: var(--active);
+}
+
+.nav-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.add-repo {
+  width: calc(100% - 24px);
+  margin: 12px 12px 0;
+}
+
+.nav-foot {
+  margin-top: auto;
+  padding: 0 12px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.nav-foot .btn {
+  padding: 0;
+  font-size: 12px;
+}
+
+.notice {
+  padding: 8px;
+  border: 1px solid var(--notice-edge);
+  border-radius: 6px;
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+}
+
+/* Controls */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  background: var(--surface);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 120ms, transform 120ms;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.btn.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--primary);
+  opacity: 0.88;
+}
+
+.btn.primary:disabled {
+  border-color: var(--active);
+  background: var(--active);
+  color: var(--muted);
+}
+
+.btn.text {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+
+.btn.text:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+
+.btn.danger,
+.btn.danger:hover:not(:disabled) {
+  color: var(--negative);
+}
+
+input,
+textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+input {
+  height: var(--control-height);
+  padding: 0 10px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+}
+
+label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 500;
+}
+
+.hint,
+.subline {
+  color: var(--muted);
+}
+
+.hint {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.field-error {
+  color: var(--negative);
+}
+
+.block-error {
+  margin-bottom: var(--gap);
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--del-bg);
+  color: var(--del-ink);
+  overflow-wrap: anywhere;
+}
+
+.block-error .btn {
+  height: auto;
+  padding: 0 0 0 8px;
+  color: inherit;
+  text-decoration: underline;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skeleton {
+  display: grid;
+  gap: 16px;
+  padding: 16px 0;
+}
+
+.skeleton span {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--active);
+}
+
+.empty {
+  padding: 16px;
+  border: 1px dashed var(--control);
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+/* Title row and tabs */
+
+.title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: var(--gap);
+}
+
+h1 {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs button {
+  height: 36px;
+  margin-bottom: -1px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button[aria-selected="true"] {
+  border-bottom-color: var(--text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* First run */
+
+.first-run {
+  max-width: 560px;
+  display: grid;
+  gap: 16px;
+}
+
+.lede {
+  font-size: 16px;
+  line-height: 26px;
+}
+
+.add-form {
+  display: grid;
+  gap: 8px;
+}
+
+.add-form label {
+  margin: 0;
+}
+
+.add-form .actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+/* Ask */
+
+.ask {
+  display: grid;
+  gap: var(--gap);
+}
+
+.ask-main {
+  display: grid;
+  gap: var(--gap);
+  align-content: start;
+  min-width: 0;
+}
+
+@container (min-width: 880px) {
+  .ask {
+    grid-template-columns: minmax(0, 720px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .rail {
+    position: sticky;
+    top: 24px;
+  }
+}
+
+.composer textarea {
+  display: block;
+  padding: 10px 12px 0;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  font-size: 16px;
+  line-height: 26px;
+  resize: none;
+  field-sizing: content;
+  min-height: 62px;
+  max-height: 220px;
+}
+
+.composer textarea:focus-visible {
+  outline: none;
+}
+
+.composer:has(textarea:focus-visible) .composer-foot,
+.composer textarea:focus-visible {
+  border-color: var(--accent);
+}
+
+.composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--control);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+  background: var(--surface);
+}
+
+.composer .field-error {
+  margin-top: 8px;
+}
+
+.answer h2,
+.drawer h2 {
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.answer .subline {
+  margin: 4px 0 16px;
+}
+
+.prose {
+  max-width: 68ch;
+  font-size: 16px;
+  line-height: 26px;
+  overflow-wrap: anywhere;
+}
+
+.prose p,
+.prose ul {
+  margin-bottom: 14px;
+}
+
+.prose ul {
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.prose li {
+  margin-bottom: 6px;
+}
+
+.prose li::marker {
+  color: var(--muted);
+}
+
+.prose code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--raised);
+  font-size: 13px;
+}
+
+.cite {
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--active);
+  color: var(--accent);
+  font: 500 12px/18px var(--mono);
+  vertical-align: 1px;
+  white-space: nowrap;
+  transition: background-color 120ms, color 120ms;
+}
+
+.cite:hover,
+.cite.hot {
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.cite.unknown {
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+}
+
+/* Rail: the evidence thread and earlier questions */
+
+.rail {
+  display: grid;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.rail h2,
+.starters h2,
+.drawer h3 {
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.panel {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.thread li {
+  position: relative;
+  padding: 0 0 16px 22px;
+}
+
+.thread li:last-child {
+  padding-bottom: 0;
+}
+
+/* The line runs from each commit's dot to the next one. */
+.thread li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: -6px;
+  width: 1px;
+  background: var(--control);
+}
+
+.thread li:last-child::before {
+  display: none;
+}
+
+.thread li::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--raised);
+  transition: background-color 120ms;
+}
+
+.thread li:has(.thread-gap)::after {
+  top: 30px;
+}
+
+.thread li.hot::after {
+  background: var(--accent);
+}
+
+.thread-gap {
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.thread-item {
+  display: grid;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.thread-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.thread-meta code {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.thread-subject {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.thread-item:hover .thread-subject,
+.thread li.hot .thread-subject {
+  color: var(--accent);
+}
+
+.thread-author {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.thread-step {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.thread li.hot .thread-step {
+  color: var(--text);
+}
+
+.earlier li,
+.starters li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--rule);
+}
+
+.row-link {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  padding: 12px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.row-link:hover > :first-child,
+.starters .row-link:hover {
+  color: var(--accent);
+}
+
+.row-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+/* History */
+
+.toolbar {
+  display: grid;
+  grid-template-columns: 316px 232px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.tally {
+  text-align: right;
+  color: var(--muted);
+}
+
+.commit-head,
+.commit-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 200px 112px;
+  align-items: center;
+  gap: 16px;
+}
+
+.commit-head {
+  height: 36px;
+  padding-right: 72px; /* the Chat column */
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.commit-head span:last-child,
+.commit-row time {
+  text-align: right;
+}
+
+.commits li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--rule);
+}
+
+.commits .btn {
+  width: 64px;
+  border-color: transparent;
+  background: none;
+  color: var(--accent);
+}
+
+.commits .btn:hover {
+  background: var(--raised);
+}
+
+.commit-row {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.commit-row code {
+  color: var(--accent);
+}
+
+.commit-subject {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commit-row:hover .commit-subject {
+  color: var(--accent);
+}
+
+.commit-author,
+.commit-row time {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Dialogs: the add form, the phone menu and the commit drawer */
+
+dialog {
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 16px 40px rgb(0 0 0 / 0.2); /* taste-skill-ignore: dialogs float */
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.4);
+}
+
+.dialog-body {
+  min-height: 100%;
+  padding: 24px;
+}
+
+.modal {
+  width: min(480px, calc(100vw - 32px));
+  border-radius: 8px;
+}
+
+.modal h2 {
+  margin-bottom: 16px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.menu {
+  margin: 0;
+  width: min(340px, 100vw);
+  height: 100dvh;
+  background: var(--ground);
+}
+
+.menu .dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: 12px 8px 16px;
+}
+
+.menu .close {
+  align-self: flex-end;
+  margin-bottom: -44px;
+}
+
+.drawer {
+  margin: 0 0 0 auto;
+  width: min(840px, 100vw);
+  height: 100dvh;
+  overflow-y: auto;
+}
+
+.drawer .dialog-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.drawer-head code {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.drawer-head .btn {
+  margin-left: auto;
+}
+
+.drawer .tabs {
+  margin-top: 16px;
+}
+
+.commit-body + h3 {
+  margin-top: var(--gap);
+}
+
+.commit-body {
+  max-width: 68ch;
+  font-size: 16px;
+  line-height: 26px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.files li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 56px;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.files code {
+  overflow-wrap: anywhere;
+}
+
+.files span {
+  text-align: right;
+}
+
+.files .add { color: var(--add-ink); }
+.files .del { color: var(--del-ink); }
+
+.diff {
+  margin-top: 16px;
+  padding: 12px 0;
+  border-radius: 8px;
+  background: var(--raised);
+  font: 400 12px/18px var(--mono);
+  overflow-x: auto;
+  tab-size: 4;
+}
+
+.diff span {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 12px;
+}
+
+.diff .add { background: var(--add-bg); color: var(--add-ink); }
+.diff .del { background: var(--del-bg); color: var(--del-ink); }
+.diff .meta { color: var(--muted); }
+
+/* The conversation about one commit, inside the drawer */
+
+.chat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.turn {
+  padding-top: var(--gap);
+  border-top: 1px solid var(--rule);
+}
+
+.turn:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.turn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.turn-head h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 26px;
+}
+
+.turn .subline {
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+
+.chat .composer {
+  position: sticky;
+  bottom: 0;
+  margin: auto -24px -24px;
+  padding: 12px 24px 24px;
+  background: var(--surface);
+}
+
+/* Tablet and phone: the sidebar folds into a top bar and a menu. */
+
+@media (max-width: 1100px) {
+  .shell {
+    display: block;
+  }
+
+  .sidebar {
+    display: none;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 48px;
+    padding: 0 16px 0 4px;
+    background: var(--ground);
+  }
+
+  .sheet {
+    margin: 0 8px 8px;
+    min-height: calc(100dvh - 56px);
+  }
+
+  .toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .tally {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+
+  .commit-head,
+  .commit-row {
+    grid-template-columns: 72px minmax(0, 1fr) 140px 104px;
+  }
+}
+
+@media (max-width: 640px) {
+  :root {
+    --control-height: 44px;
+    --gap: 20px;
+  }
+
+  .sheet {
+    margin: 0;
+    min-height: calc(100dvh - 48px);
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+
+  .content {
+    padding: 20px 16px 32px;
+  }
+
+  .title-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .tabs button {
+    height: 44px;
+  }
+
+  /* 16px text stops iOS zooming the page when a field is focused. */
+  input,
+  textarea {
+    font-size: 16px;
+  }
+
+  .nav-foot .btn,
+  .block-error .btn {
+    height: 44px;
+  }
+
+  /* Each commit becomes two lines: the message, then id, author and date. */
+  .commit-head {
+    display: none;
+  }
+
+  .commit-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "subject subject subject" "sha author date";
+    gap: 2px 8px;
+    padding: 10px 0;
+  }
+
+  .commit-subject {
+    grid-area: subject;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .commit-row code { grid-area: sha; }
+  .commit-author { grid-area: author; font-size: 12px; }
+  .commit-row time { grid-area: date; font-size: 12px; }
+
+  .commits .btn {
+    width: auto;
+    padding: 0 4px;
+  }
+
+  .dialog-body {
+    padding: 16px;
+  }
+
+  .menu {
+    width: 100vw;
+  }
+
+  .drawer-head {
+    position: sticky;
+    top: -16px;
+    z-index: 1;
+    margin: -16px -16px 12px;
+    padding: 8px 16px;
+    background: var(--surface);
+  }
+
+  .chat .composer {
+    margin: auto -16px -16px;
+    padding: 12px 16px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
