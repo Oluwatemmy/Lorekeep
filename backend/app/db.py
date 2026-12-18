@@ -36,6 +36,7 @@ conn.executescript(
         sha TEXT NOT NULL,
         author TEXT, date TEXT, subject TEXT, body TEXT,
         is_merge INTEGER DEFAULT 0,
+        branch TEXT,                  -- NULL on the main branch; otherwise the branch this commit is only on
         UNIQUE (repo_id, sha)
     );
     CREATE TABLE IF NOT EXISTS commit_files (
@@ -49,6 +50,17 @@ conn.executescript(
         state TEXT, merged_at TEXT, merge_sha TEXT, url TEXT,
         UNIQUE (repo_id, number)
     );
+    CREATE TABLE IF NOT EXISTS issues (
+        repo_id INTEGER NOT NULL, number INTEGER NOT NULL, title TEXT, body TEXT, author TEXT,
+        state TEXT, created_at TEXT, url TEXT,
+        UNIQUE (repo_id, number)
+    );
+    CREATE TABLE IF NOT EXISTS comments (     -- on issues and pull requests; kind is 'comment' or 'review'
+        repo_id INTEGER NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, number INTEGER,
+        author TEXT, body TEXT, created_at TEXT, path TEXT,
+        UNIQUE (repo_id, kind, id)
+    );
+    CREATE INDEX IF NOT EXISTS comments_number ON comments (repo_id, number);
     CREATE TABLE IF NOT EXISTS questions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         repo_id INTEGER NOT NULL,
@@ -64,6 +76,8 @@ conn.executescript(
 )
 if "commit_sha" not in {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}:
     conn.execute("ALTER TABLE questions ADD COLUMN commit_sha TEXT")  # databases made before commit conversations
+if "branch" not in {row["name"] for row in conn.execute("PRAGMA table_info(commits)")}:
+    conn.execute("ALTER TABLE commits ADD COLUMN branch TEXT")  # databases made before other branches were read
 conn.commit()
 
 
@@ -100,10 +114,12 @@ def store_commits(repo_id: int, commits: list[dict]) -> int:
         with lock:
             for c in commits[start:start + 500]:
                 cur = conn.execute(
-                    "INSERT OR IGNORE INTO commits (repo_id, sha, author, date, subject, body, is_merge) VALUES (?,?,?,?,?,?,?)",
-                    (repo_id, c["sha"], c["author"], c["date"], c["subject"], c["body"], int(len(c["parents"]) > 1)),
+                    "INSERT OR IGNORE INTO commits (repo_id, sha, author, date, subject, body, is_merge, branch) VALUES (?,?,?,?,?,?,?,?)",
+                    (repo_id, c["sha"], c["author"], c["date"], c["subject"], c["body"], int(len(c["parents"]) > 1), c.get("branch")),
                 )
                 if not cur.rowcount:
+                    if not c.get("branch"):  # seen before on a branch, and now merged into main
+                        conn.execute("UPDATE commits SET branch = NULL WHERE repo_id = ? AND sha = ?", (repo_id, c["sha"]))
                     continue
                 new += 1
                 conn.executemany(
@@ -121,7 +137,7 @@ def store_commits(repo_id: int, commits: list[dict]) -> int:
 def delete_repo(repo_id: int) -> None:
     with lock:
         conn.execute("DELETE FROM commits_fts WHERE rowid IN (SELECT id FROM commits WHERE repo_id = ?)", (repo_id,))
-        for table in ("commits", "commit_files", "pulls", "questions"):
+        for table in ("commits", "commit_files", "pulls", "issues", "comments", "questions"):
             conn.execute(f"DELETE FROM {table} WHERE repo_id = ?", (repo_id,))
         conn.execute("DELETE FROM repos WHERE id = ?", (repo_id,))
         conn.commit()
@@ -150,18 +166,18 @@ def search_commits(repo_id: int, text: str = "", path: str = "", author: str = "
         where.append("c.date <= ?")
         params.append(until + "T23:59:59")
     if match:
-        sql = (f"SELECT c.sha, c.author, c.date, c.subject, c.body FROM commits_fts JOIN commits c ON c.id = commits_fts.rowid "
+        sql = (f"SELECT c.sha, c.author, c.date, c.subject, c.body, c.branch FROM commits_fts JOIN commits c ON c.id = commits_fts.rowid "
                f"WHERE commits_fts MATCH ? AND {' AND '.join(where)} ORDER BY bm25(commits_fts, 4.0, 2.0, 1.0) LIMIT ?")
         params = [match, *params]
     else:
-        sql = f"SELECT c.sha, c.author, c.date, c.subject, c.body FROM commits c WHERE {' AND '.join(where)} ORDER BY c.date DESC LIMIT ?"
+        sql = f"SELECT c.sha, c.author, c.date, c.subject, c.body, c.branch FROM commits c WHERE {' AND '.join(where)} ORDER BY c.date DESC LIMIT ?"
     return query(sql, (*params, limit))
 
 
 def commit(repo_id: int, sha_prefix: str) -> dict | None:
     if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha_prefix):  # an empty or wildcard prefix would match any commit
         return None
-    row = one("SELECT sha, author, date, subject, body, is_merge FROM commits WHERE repo_id = ? AND sha LIKE ? LIMIT 1",
+    row = one("SELECT sha, author, date, subject, body, is_merge, branch FROM commits WHERE repo_id = ? AND sha LIKE ? LIMIT 1",
               (repo_id, sha_prefix.lower() + "%"))
     if row:
         row["files"] = query("SELECT path, added, deleted FROM commit_files WHERE repo_id = ? AND sha = ?", (repo_id, row["sha"]))

@@ -7,27 +7,33 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from typing import Iterator
 
 SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 FIELD, RECORD = "\x1f", "\x1e"
-LOG_FORMAT = RECORD + FIELD.join(["%H", "%an", "%aI", "%P", "%s", "%b"]) + FIELD
+LOG_FORMAT = RECORD + FIELD.join(["%H", "%an", "%aI", "%P", "%S", "%s", "%b"]) + FIELD
 
 
 class GitError(Exception):
     pass
 
 
+def _env() -> dict:
+    return {"GIT_TERMINAL_PROMPT": "0", "PATH": os.environ.get("PATH", ""),
+            **{k: v for k, v in os.environ.items()
+               if k.startswith(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
+                                "HTTP", "http", "NO_PROXY", "SSL_", "GIT_SSL", "XDG_", "TEMP", "TMP"))}}
+
+
+# quotepath off: non-ASCII file names come back as themselves, not as "caf\303\251.py".
+GIT = ["git", "-c", "core.quotepath=false"]
+
+
 def run(args: list[str], cwd: Path | None = None, timeout: int = 300) -> str:
     try:
-        done = subprocess.run(
-            # quotepath off: non-ASCII file names come back as themselves, not as "caf\303\251.py".
-            ["git", "-c", "core.quotepath=false", *args], cwd=cwd, capture_output=True, timeout=timeout,
-            env={"GIT_TERMINAL_PROMPT": "0", "PATH": os.environ.get("PATH", ""),
-                 **{k: v for k, v in os.environ.items()
-                    if k.startswith(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
-                                     "HTTP", "http", "NO_PROXY", "SSL_", "GIT_SSL", "XDG_", "TEMP", "TMP"))}},
-        )
+        done = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, timeout=timeout, env=_env())
     except subprocess.TimeoutExpired:
         raise GitError("Git took too long and was stopped.")
     if done.returncode != 0:
@@ -71,26 +77,49 @@ def head_sha(repo: Path, ref: str) -> str:
     return run(["rev-parse", ref], repo).strip()
 
 
-def read_log(repo: Path, ref: str, since: str | None = None) -> list[dict]:
+def read_log(repo: Path, ref: str, since: str | None = None, other_branches: bool = False) -> Iterator[dict]:
     """Commits reachable from ref, newest first, with the files each one touched.
 
-    Give `since` (a commit id already stored) to read only what came after it.
+    Give `since` (a commit id already stored) to read only what came after it. With `other_branches`,
+    reads instead the commits on the remote's other branches that ref does not contain, each with its branch.
+    The log is streamed, so a repository of any size is read in constant memory.
     """
-    # ponytail: the whole log is held in memory; stream it with Popen if a first sync of a huge repository runs out.
-    out = run(["log", f"{since}..{ref}" if since else ref, f"--format={LOG_FORMAT}", "--numstat", "--no-renames"],
-              repo, timeout=1800)
-    commits = []
-    for record in out.split(RECORD)[1:]:
-        sha, author, date, parents, subject, body, stats = record.split(FIELD, 6)
-        files = []
-        for line in stats.strip().splitlines():
-            parts = line.split("\t")
-            if len(parts) == 3:
-                added, deleted, path = parts
-                files.append((path, int(added) if added.isdigit() else 0, int(deleted) if deleted.isdigit() else 0))
-        commits.append({"sha": sha, "author": author, "date": date, "parents": parents.split(),
-                        "subject": subject, "body": body.strip(), "files": files})
-    return commits
+    revisions = ["--remotes=origin", "--not", ref] if other_branches else [f"{since}..{ref}" if since else ref]
+    proc = subprocess.Popen([*GIT, "log", f"--format={LOG_FORMAT}", "--numstat", "--no-renames", *revisions],
+                            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env())
+    timer = threading.Timer(1800, proc.kill)
+    timer.start()
+    try:
+        pending = b""
+        while chunk := proc.stdout.read(1 << 20):
+            *records, pending = (pending + chunk).split(RECORD.encode())
+            for record in records:
+                if record:
+                    yield _parse_commit(record, other_branches)
+        if pending:
+            yield _parse_commit(pending, other_branches)
+        error = proc.stderr.read().decode("utf-8", "replace").strip()
+        if proc.wait() != 0:
+            raise GitError(error[:500] or "Git could not read the history.")
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def _parse_commit(record: bytes, with_branch: bool) -> dict:
+    sha, author, date, parents, source, subject, body, stats = record.decode("utf-8", "replace").split(FIELD, 7)
+    files = []
+    for line in stats.strip().splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            added, deleted, path = parts
+            files.append((path, int(added) if added.isdigit() else 0, int(deleted) if deleted.isdigit() else 0))
+    return {"sha": sha, "author": author, "date": date, "parents": parents.split(), "subject": subject,
+            "body": body.strip(), "files": files,
+            "branch": source.removeprefix("refs/remotes/").removeprefix("origin/") if with_branch else None}
 
 
 def _safe_path(path: str) -> str:

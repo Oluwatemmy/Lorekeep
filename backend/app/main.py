@@ -117,7 +117,7 @@ def delete_repo(repo_id: int) -> None:
 def list_commits(repo_id: int, q: str = "", path: str = "", limit: int = 100) -> list[dict]:
     _repo_or_404(repo_id)
     rows = db.search_commits(repo_id, q, path, limit=max(1, min(limit, 1000)))
-    return [{k: r[k] for k in ("sha", "author", "date", "subject")} for r in rows]
+    return [{k: r[k] for k in ("sha", "author", "date", "subject", "branch")} for r in rows]
 
 
 @app.get("/api/repos/{repo_id}/commits/{sha}")
@@ -162,8 +162,16 @@ def get_question(question_id: int) -> dict:
     return _question(row)
 
 
+@app.post("/api/questions/{question_id}/stop")
+def stop_question(question_id: int) -> dict:
+    """Ask a running investigation to stop. The question turns to failed within a moment."""
+    agent.stop(question_id)
+    return get_question(question_id)
+
+
 @app.delete("/api/questions/{question_id}", status_code=204)
 def delete_question(question_id: int) -> None:
+    agent.stop(question_id)
     db.execute("DELETE FROM questions WHERE id = ?", (question_id,))
 
 
